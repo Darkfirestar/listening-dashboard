@@ -142,9 +142,9 @@
   }
 
   // ------------------------------------------------------------------ rendering in parts
-  const SECTIONS = ['hero', 'glance', 'save', 'over-time', 'daily', 'when', 'top', 'stats', 'about'];
+  const SECTIONS = ['hero', 'glance', 'over-time', 'compare', 'daily', 'when', 'top', 'save', 'about'];
   function builderFor(id) {
-    return { hero: hero, glance: glance, save: saveSection, 'over-time': overTime, daily: dailySection, when: whenSection, top: topSection, stats: statsSection, about: aboutSection }[id];
+    return { hero: hero, glance: glance, save: saveSection, 'over-time': overTime, daily: dailySection, when: whenSection, top: topSection, compare: pages.compare, about: aboutSection }[id];
   }
   function rowsFor(grain) { return E.periodRows(data, grain); }
 
@@ -162,23 +162,59 @@
     view = E.analyze(data, state.grain, state.key);
     replace(id, builderFor(id)(view));
   }
+  // ------------------------------------------------------------------ pages
+  // The address after # says which page is open, so Back works and a page can be bookmarked.
+  const PAGES = [['', 'Overview'], ['discover', 'Discover'], ['stats', 'Statistics'], ['study', 'Study']];
+  const scrolls = {}; // where each page was left, for Back
+  let route = null, moves = 0, tapped = false;
+  function readRoute() {
+    const bits = location.hash.replace(/^#\/?/, '').split('/'), dec = (x) => { try { return decodeURIComponent(x || ''); } catch (e) { return ''; } };
+    if (bits[0] === 'artist') return { page: 'artists', hash: location.hash, id: window.Insights.findArtist(data, dec(bits[1])) };
+    if (bits[0] === 'song') return { page: 'tracks', hash: location.hash, id: window.Insights.findSong(data, dec(bits[1]), dec(bits[2])) };
+    return { page: PAGES.some((p) => p[0] === bits[0]) ? bits[0] : '', hash: location.hash };
+  }
+  function onRoute() {
+    scrolls[route.hash] = window.scrollY;
+    route = readRoute(); moves++;
+    renderAll();
+    const first = tapped ? 0 : scrolls[route.hash] || 0;
+    tapped = false;
+    window.scrollTo(0, first);
+  }
+  function back() { if (moves > 0) { moves -= 2; history.back(); } else location.hash = '#/'; }
+
+  const pages = window.LDPages({
+    h, sv, num, pct, plays, table, lazyDetails, delegate, showTip, hideTip, niceScale, yAxis, roundTop, chartWidth, state, keep, store, clockTime, effectWord, back,
+    data: () => data, bigTime: timeParts, redrawPage: () => renderAll(),
+    redraw: (id, make) => replace(id, make()),
+  });
+
   function renderAll() {
     const fid = document.activeElement && document.activeElement.getAttribute ? document.activeElement.getAttribute('data-fid') : null;
     const y = window.scrollY;
     hideTip();
-    view = E.analyze(data, state.grain, state.key);
     const main = h('main');
-    const parts = view.n === 0 ? ['hero', 'over-time'] : SECTIONS;
-    for (const id of parts) {
-      const el = builderFor(id)(view);
-      if (!el) continue;
-      el.id = id;
-      main.appendChild(el);
+    let scoped = true; // does the time range at the top apply to this page?
+    if (route.page === 'discover') { scoped = false; append(main, pages.discover()); }
+    else if (route.page === 'artists' || route.page === 'tracks') { scoped = false; append(main, pages.detail(route.page, route.id)); }
+    else {
+      view = E.analyze(data, state.grain, state.key);
+      const empty = h('p', { class: 'empty' }, 'There is no listening in this period. Pick another period above.');
+      if (route.page && view.n === 0) main.appendChild(empty);
+      else if (route.page === 'stats') append(main, pages.stats(view));
+      else if (route.page === 'study') append(main, pages.study(view));
+      else {
+        for (const id of (view.n === 0 ? ['hero', 'over-time'] : SECTIONS)) {
+          const el = builderFor(id)(view);
+          if (!el) continue;
+          el.id = id;
+          main.appendChild(el);
+        }
+        if (view.n === 0) main.insertBefore(empty, main.children[1] || null);
+      }
     }
-    if (view.n === 0) main.insertBefore(h('p', { class: 'empty' }, 'There is no listening in this period. Pick another period above.'), main.children[1] || null);
-    const top = topBar(); top.id = 'bar';
     app.textContent = '';
-    append(app, [top, banner(), filters(), main]);
+    append(app, [topBar(), banner(), scoped ? filters() : null, main]);
     if (fid) { const f = app.querySelector('[data-fid="' + CSS.escape(fid) + '"]'); if (f) f.focus({ preventScroll: true }); }
     window.scrollTo(0, y);
   }
@@ -200,7 +236,8 @@
     const looks = h('div', { class: 'seg small looks', role: 'group', 'aria-label': 'Look' },
       LOOKS.map((l) => h('button', { type: 'button', 'data-fid': 'look-' + l[0], 'aria-pressed': state.design === l[0], onclick: () => setLook(l[0]) }, l[1])));
     return h('header', { class: 'bar', id: 'bar' },
-      h('h1', null, data.user || 'Listening', h('span', null, ' listening stats')), looks);
+      h('h1', null, data.user || 'Listening', h('span', null, ' listening stats')), looks,
+      h('nav', { class: 'pages', 'aria-label': 'Pages' }, PAGES.map((p) => h('a', { href: '#/' + p[0], 'data-fid': 'page-' + (p[0] || 'overview'), 'aria-current': route.page === p[0] ? 'page' : null }, p[1]))));
   }
 
   function whenText(iso) {
@@ -221,8 +258,8 @@
   }
 
   function filters() {
-    const grains = [['all', 'All time'], ['year', 'Year'], ['quarter', 'Quarter'], ['month', 'Month']];
-    const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Time range' },
+    const grains = [['all', 'All'], ['year', 'Year'], ['quarter', 'Quarter'], ['month', 'Month'], ['week', 'Week']];
+    const seg = h('div', { class: 'seg grains', role: 'group', 'aria-label': 'Time range' },
       grains.map((g) => h('button', { type: 'button', 'data-fid': 'g-' + g[0], 'aria-pressed': state.grain === g[0], onclick: () => setScope(g[0], state.key) }, g[1])));
     let sel = null;
     if (state.grain !== 'all') {
@@ -236,12 +273,15 @@
   }
 
   // ------------------------------------------------------------------ hero
+  function timeParts(sec) {
+    const total = Math.round(sec), H = Math.floor(total / 3600), M = Math.floor((total % 3600) / 60), S = total % 60;
+    const small = (t) => h('small', null, t);
+    return H > 0 ? [String(H), small('h'), pad(M), small('m'), pad(S), small('s')]
+      : M > 0 ? [String(M), small('m'), pad(S), small('s')] : [String(S), small('s')];
+  }
   function hero(a) {
     const total = Math.round(a.total);
-    const H = Math.floor(total / 3600), M = Math.floor((total % 3600) / 60), S = total % 60;
-    const small = (t) => h('small', null, t);
-    const parts = H > 0 ? [String(H), small('h'), pad(M), small('m'), pad(S), small('s')]
-      : M > 0 ? [String(M), small('m'), pad(S), small('s')] : [String(S), small('s')];
+    const parts = timeParts(total);
     const notes = [];
     if (state.grain !== 'all') {
       const rows = rowsFor(state.grain);
@@ -272,6 +312,7 @@
       h('div', { class: 'kpis' }, items.map((k) => h('div', { class: 'kpi' }, h('div', { class: 'v' }, k[0]), h('div', { class: 'l' }, k[1])))));
   }
 
+  function nameLink(kind, it) { return kind === 'artists' ? pages.artistLink(it.name) : kind === 'tracks' ? pages.songLink(it.sub, it.name) : it.name; }
   function glance(a) {
     const rank = a.total > 0 ? 'time' : 'plays', rows = [];
     const add = (label, kind, sub) => {
@@ -279,7 +320,7 @@
       for (let j = 0; j < o.length; j++) {
         const it = a.item(kind, o[j]);
         if (it.untagged) continue;
-        rows.push(h('div', { class: 'glance-row' }, h('div', { class: 'l' }, label), h('div', { class: 'n' }, it.name), h('div', { class: 's' }, sub(it))));
+        rows.push(h('div', { class: 'glance-row' }, h('div', { class: 'l' }, label), h('div', { class: 'n' }, nameLink(kind, it)), h('div', { class: 's' }, sub(it))));
         return;
       }
     };
@@ -297,7 +338,7 @@
   function loadReport() {
     if (!reportCode) {
       reportCode = new Promise((resolve, reject) => {
-        const s = h('script', { src: 'report.js' });
+        const s = h('script', { src: 'report.js?v=3' });
         s.addEventListener('load', () => resolve(window.LDReport));
         s.addEventListener('error', () => { reportCode = null; reject(new Error('The report code could not be downloaded. Check your connection.')); });
         document.head.appendChild(s);
@@ -311,7 +352,7 @@
       const btn = e.currentTarget;
       btn.disabled = true; status.textContent = 'Making your report\u2026';
       loadReport()
-        .then((R) => R[kind]({ data, view: a, state, E, label: a.label, fileKey: state.grain === 'all' ? 'all-time' : state.key }))
+        .then((R) => R[kind]({ data, view: a, state, E, label: a.label, fileKey: state.grain === 'all' ? 'all-time' : (state.grain === 'week' ? 'week-' : '') + state.key }))
         .then((msg) => { status.textContent = msg || ''; }, (err) => { status.textContent = err.message; })
         .then(() => { btn.disabled = false; });
     };
@@ -329,7 +370,7 @@
   // ------------------------------------------------------------------ over time
   function overTime() {
     const g = state.trendGrain, rows = rowsFor(g);
-    const tabs = [['month', 'Months'], ['quarter', 'Quarters'], ['year', 'Years']];
+    const tabs = [['week', 'Weeks'], ['month', 'Months'], ['quarter', 'Quarters'], ['year', 'Years']];
     const seg = h('div', { class: 'seg small', role: 'group', 'aria-label': 'Group by' },
       tabs.map((t) => h('button', { type: 'button', 'data-fid': 't-' + t[0], 'aria-pressed': g === t[0], onclick: () => { state.trendGrain = t[0]; state.allPeriods = false; renderPart('over-time'); } }, t[1])));
     const selecting = state.grain === g;
@@ -529,7 +570,7 @@
     const topVal = items.length ? items[0][key] || 1 : 1;
     const li = items.map((it, i) => h('li', null,
       h('span', { class: 'rk' }, i + 1),
-      h('div', null, h('div', { class: 'nm' }, it.name), it.sub ? h('div', { class: 'sb' }, it.sub) : null),
+      h('div', null, h('div', { class: 'nm' }, nameLink(state.tab, it)), it.sub ? h('div', { class: 'sb' }, it.sub) : null),
       h('div', { class: 'vl' }, useTime ? fmt(it.v) : plays(it.n), h('small', null, useTime ? plays(it.n) : fmt(it.v))),
       h('div', { class: 'trk' }, h('b', { style: 'width:' + Math.max(2, (it[key] / topVal) * 100).toFixed(1) + '%' }))));
     const more = count > state.limit ? h('div', { class: 'more' }, h('button', { class: 'pill', type: 'button', 'data-fid': 'more', onclick: () => { state.limit = Math.min(100, state.limit + 15); renderPart('top'); } }, 'Show more')) : null;
@@ -548,59 +589,6 @@
   function effectWord(d) { const x = Math.abs(d); return x < 0.2 ? 'negligible' : x < 0.5 ? 'small' : x < 0.8 ? 'medium' : 'large'; }
   function clockTime(ts) { return new Date(ts * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); }
 
-  function statsSection(a) {
-    const head = h('div', { class: 'head' }, h('div', null, h('h2', null, 'Statistics'),
-      h('p', { class: 'cap' }, 'Everything here covers ' + (state.grain === 'all' ? 'all time' : a.label) + '. Days with no music count as zero.')));
-    const d = a.day, m = a.mix;
-    const daily = [
-      fact('Average day', fmt(d.mean), 'Across ' + num(d.count) + ' calendar days.'),
-      fact('Typical day (median)', fmt(d.median), 'Half of your days are above this and half are below.'),
-      fact('Spread (standard deviation)', fmt(d.sd), isFinite(d.cv) ? 'That is ' + pct(d.cv) + ' of the average. A higher share means more uneven days.' : null),
-      fact('Biggest day', fmt(d.max), d.maxDay != null ? E.dayLabel(d.maxDay) : null),
-      fact('Top 10% of days', 'Above ' + E.fmtHM(d.p90), 'On your heaviest days you listen at least this much.'),
-      fact('Days with music', num(d.active) + ' of ' + num(d.count), pct(d.count ? d.active / d.count : 0) + ' of days.'),
-    ];
-    const patterns = [];
-    if (a.trend) {
-      const up = a.trend.perWeek >= 0;
-      patterns.push(fact('Trend', (up ? '+' : '-') + E.fmtHM(Math.abs(a.trend.perWeek)) + ' per week',
-        'Straight-line fit to daily totals. R² ' + a.trend.r2.toFixed(2) + ' means the trend explains that share of day-to-day change; ' + E.fmtP(a.trend.p) + '. Daily data is not independent from one day to the next, so treat the p-value as a rough guide.'));
-    } else patterns.push(fact('Trend', 'Not yet', 'A trend needs at least 14 days in the period.'));
-    if (a.weekend) {
-      const w = a.weekend, more = w.weekend > w.weekday ? 'weekends' : 'weekdays';
-      patterns.push(fact('Weekdays and weekends', E.fmtHM(w.weekday) + ' and ' + E.fmtHM(w.weekend),
-        'Average per day, weekday first. You listen more on ' + more + '. Welch t-test: ' + E.fmtP(w.p) + '; effect size d = ' + Math.abs(w.d).toFixed(2) + ' (' + effectWord(w.d) + ').' +
-        (Math.min(w.nWeekday, w.nWeekend) < 30 ? ' With fewer than 30 weekend days, be cautious.' : '')));
-    }
-    if (a.peakHour != null) patterns.push(fact('Busiest hour', E.fmtHour(a.peakHour), pct(a.hr.sec[a.peakHour] / a.total, 1) + ' of your listening time falls in this hour.'));
-    patterns.push(fact('Morning share', pct(a.dayparts[0].share), a.dayparts[0].range));
-    patterns.push(fact('Late-night share', pct(a.dayparts[3].share), a.dayparts[3].range));
-
-    const variety = [
-      fact('Effective number of artists', m.effectiveArtists.toFixed(1), 'Out of ' + num(a.uniq.artists) + ' artists. This is how many equally played artists would give the same variety, so lower means a more focused taste.'),
-      fact('Top artist share', pct(m.topArtistShare, 1), 'Share of ' + (a.total > 0 ? 'time' : 'plays') + ' that goes to your number one artist.'),
-      fact('Top 5 artists share', pct(m.top5Share, 1), null),
-      fact('Concentration (Gini)', m.gini.toFixed(2), '0 means every artist gets the same share and values near 1 mean one artist takes nearly everything.'),
-      fact('Replay rate', pct(m.replayRate), 'Share of plays that repeat a song already played in this period.'),
-    ];
-    if (a.discovery) variety.push(fact('New artists', a.discovery.fresh + ' of ' + a.discovery.of, 'Artists whose first play in your whole history falls in this period.'));
-
-    const sessions = [];
-    if (a.sessions) {
-      const s = a.sessions;
-      sessions.push(fact('Sessions', num(s.count), 'A session is a run of listening with no break longer than ' + (E.SESSION_GAP / 60) + ' minutes.'));
-      sessions.push(fact('Typical session', fmt(s.median), 'Median length. The average is ' + fmt(s.mean) + ' with about ' + s.tracksMean.toFixed(1) + ' songs.'));
-      sessions.push(fact('Longest session', fmt(s.longest.dur), 'Started ' + clockTime(s.longest.start) + ' with ' + num(s.longest.n) + ' songs.'));
-    }
-    sessions.push(fact('Longest streak', a.streak.longest + (a.streak.longest === 1 ? ' day' : ' days'), a.streak.longestEnd != null ? 'Ended ' + E.dayLabel(a.streak.longestEnd) + '.' : null));
-    const days = a.streak.current + (a.streak.current === 1 ? ' day' : ' days');
-    if (a.periodOver) sessions.push(fact('Streak at the end of ' + a.label, days, 'Days in a row with music up to the last day of the period.'));
-    else sessions.push(fact('Current streak', days, 'Days in a row with music up to the latest update. Today counts once you play something.'));
-
-    const group = (title, items) => h('div', { class: 'group' }, h('h3', null, title), h('dl', null, items));
-    return h('section', null, head, group('Daily listening', daily), group('Patterns', patterns), group('Variety', variety), group('Sessions and streaks', sessions));
-  }
-
   // ------------------------------------------------------------------ about the data
   function aboutSection() {
     const total = data.n;
@@ -618,22 +606,22 @@
     return h('section', null,
       h('div', { class: 'head' }, h('div', null, h('h2', null, 'About this data'))),
       h('dl', null,
-        fact('History covered', dateOnly(first) + ' to ' + dateOnly(last), num(total) + ' plays of ' + num(data.nT) + ' songs.'),
-        fact('From Last.fm', num(total - data.nSpotify) + ' plays', 'Everything Pano Scrobbler (and any other app) has sent to your Last.fm account.'),
+        fact('History covered', dateOnly(first) + ' to ' + dateOnly(last), num(total) + ' plays of ' + num(data.nSongs) + ' songs.'),
+        fact('Scrobbled', num(total - data.nSpotify) + ' plays', 'Everything Pano Scrobbler (and any other app) has sent to Last.fm and ListenBrainz.'),
         fact('From Spotify', num(data.nSpotify) + ' plays', data.nSpotify
           ? 'Your Spotify history, with the seconds you actually played.' + (data.sources && data.sources.spotifyDuplicates ? ' ' + num(data.sources.spotifyDuplicates) + ' Spotify plays that Last.fm already had were left out, so nothing counts twice.' : '')
           : 'None yet. You can add your older Spotify listening with the import page below.'),
         data.generated ? fact('Last checked', whenText(data.generated), data.status && data.status.ok === false ? 'That update did not finish; see the note at the top.' : 'Updates run about four times a day. Nothing runs on your phone in the background.') : null),
       h('div', { class: 'group' }, h('h3', null, 'How time is counted'), h('div', { style: 'margin-top:10px' }, modeSeg),
         h('p', { class: 'cap', style: 'margin-top:10px' }, state.mode === 'est'
-          ? 'Last.fm records when each song started, not how long you heard it. This mode counts the full song length unless the next song started sooner, in which case it counts the gap. Skips and cut-short plays are therefore trimmed, but pauses cannot be detected. Songs skipped before Pano scrobbles them never reach Last.fm. Spotify plays use the exact seconds Spotify recorded.'
+          ? 'Scrobbles record when each song started, not how long you heard it. This mode counts the full song length unless the next song started sooner, in which case it counts the gap. Skips and cut-short plays are therefore trimmed, but pauses cannot be detected. Songs skipped before Pano scrobbles them are never recorded. Spotify plays use the exact seconds Spotify recorded.'
           : 'Every play counts as the full length of the song, even if you skipped ahead. This is the upper bound.')),
       h('p', { class: 'cap', style: 'margin-top:14px' }, unknownNote),
       unknown ? lazyDetails('Songs without a known length', () => table(['Song', 'Artist', 'Plays'], E.missingLengths(data, 25).map((m) => [m.title, m.artist, num(m.plays)]))) : null,
       h('div', { class: 'group' }, h('h3', null, 'Spotify history'),
         h('p', { class: 'cap', style: 'margin-top:10px' }, data.nSpotify ? 'To add a newer Spotify download, use the import page again; it replaces the old one.' : 'Bring in everything you played on Spotify before you started scrobbling.'),
         h('p', { style: 'margin-top:10px' }, h('a', { class: 'pill link-pill', href: 'import.html' + (window.LD_DEMO ? '?demo=1' : '') }, data.nSpotify ? 'Update Spotify history' : 'Add Spotify history'))),
-      h('p', { class: 'foot' }, 'Plays come from Last.fm through Pano Scrobbler, and from your Spotify download if you added one. Song lengths come from Last.fm, then Deezer, iTunes and MusicBrainz. Genres are the top tags Last.fm lists for each artist. Dates and hours use the time zone of this device (' + TZ + ').'));
+      h('p', { class: 'foot' }, 'Plays come from Last.fm and ListenBrainz through Pano Scrobbler, and from your Spotify download if you added one. Song lengths come from the scrobble itself or Last.fm when known, then Deezer, iTunes and MusicBrainz. Genres are the top tags Last.fm lists for each artist, or MusicBrainz genres for newer ones. Dates and hours use the time zone of this device (' + TZ + ').'));
   }
 
   // ------------------------------------------------------------------ page states
@@ -653,7 +641,7 @@
   function renderEmpty() {
     const st = data.status || {};
     renderMessage(st.ok === false ? 'The update could not run' : 'No plays found yet', [
-      h('p', { class: 'cap' }, st.ok === false ? st.message : 'Last.fm returned no scrobbles. Check that Pano Scrobbler is signed in to Last.fm, then run the update again.'),
+      h('p', { class: 'cap' }, st.ok === false ? st.message : 'No scrobbles were found. Check that Pano Scrobbler is signed in to ListenBrainz (or Last.fm), then run the update again.'),
       st.ok === false ? h('p', { class: 'cap', style: 'margin-top:12px' }, 'After fixing it, open the Actions tab of your GitHub repository, choose Update listening data and press Run workflow.') : null]);
   }
 
@@ -680,7 +668,11 @@
     try { data = E.prepare(res.json); } catch (e) { return renderMissing(e.message); }
     if (!data.n) return renderEmpty();
     E.setMode(data, state.mode);
+    route = readRoute();
+    if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
     renderAll();
+    document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('a[href^="#/"]')) tapped = true; });
+    window.addEventListener('hashchange', onRoute);
     let lastW = document.documentElement.clientWidth, timer = null;
     window.addEventListener('resize', () => {
       clearTimeout(timer);

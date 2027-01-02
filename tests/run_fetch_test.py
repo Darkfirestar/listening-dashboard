@@ -1,4 +1,4 @@
-"""End-to-end test of fetch.py against fake Last.fm, Deezer, iTunes and MusicBrainz.
+"""End-to-end test of fetch.py against fake Last.fm, ListenBrainz, Deezer, iTunes and MusicBrainz.
 
 Run: python3 tests/run_fetch_test.py
 Each scenario runs fetch.py in its own folder with the real default paths
@@ -282,6 +282,59 @@ def main():
     lg = run_fetch(dict(env, SKIP_ENRICH="1"), leg)
     check(lg.returncode == 0 and store(leg).exists() and len(json.loads(store(leg).read_text())["plays"]) == len(p3),
           "history from the first version is carried over")
+
+    # --- Last.fm now answers "Pro required" (error 33): stop at once, keep everything, say why
+    base_before = store(main_dir).read_bytes()
+    n_before = len(json.loads(base_before)["plays"])
+    get(base, "/admin/lock33")
+    h0 = len(get(base, "/admin/hits"))
+    pr = run_fetch(env, main_dir)
+    s = site(main_dir)
+    h_pro = [h for h in get(base, "/admin/hits")[h0:] if h.startswith("/2.0")]
+    check(pr.returncode == 1 and not s["status"]["ok"] and "Pro" in s["status"]["message"]
+          and "ListenBrainz" in s["status"]["message"], "error 33: the page explains Pro is needed and points to ListenBrainz")
+    check(store(main_dir).read_bytes() == base_before and len(decode(s)) == n_before, "error 33: saved history untouched and still shown")
+    check(len(h_pro) == 1, "error 33: Last.fm asked once, not retried (%d calls)" % len(h_pro))
+
+    # --- ListenBrainz: new plays are added, nothing saved is removed, lookups are free
+    lbd = work / "lb"
+    shutil.copytree(main_dir, lbd)
+    lib0 = json.loads(store(lbd).read_text())
+    lb = get(base, "/admin/lb_setup")
+    lb_env = dict(env, LISTENBRAINZ_USER="mungusx-lb", LISTENBRAINZ_URL=base + "/lb", MB_ARTIST_URL=base + "/mbartist",
+                  LB_PAUSE="0", LB_PAGE="50")
+    h0 = len(get(base, "/admin/hits"))
+    lr = run_fetch(lb_env, lbd)
+    print(lr.stdout[-700:], lr.stderr[-500:])
+    lib1 = json.loads(store(lbd).read_text())
+    hits = get(base, "/admin/hits")[h0:]
+    check(lr.returncode == 0 and site(lbd)["status"]["ok"], "ListenBrainz run exits cleanly (a 429 on the first call was retried)")
+    check(len(lib1["plays"]) == len(lib0["plays"]) + lb["lb_new"],
+          "ListenBrainz adds only its %d new plays; the overlap with Last.fm (some 2 s off) is not doubled (%d -> %d)"
+          % (lb["lb_new"], len(lib0["plays"]), len(lib1["plays"])))
+    old_set = {tuple(p) for p in lib0["plays"]}
+    old_named = {(p[0], lib0["tracks"][p[1]]["a"], lib0["tracks"][p[1]]["t"]) for p in lib0["plays"]}
+    new_named = {(p[0], lib1["tracks"][p[1]]["a"], lib1["tracks"][p[1]]["t"]) for p in lib1["plays"]}
+    check(old_named <= new_named, "ListenBrainz run removes none of the saved Last.fm history")
+    check(not [h for h in hits if h.startswith("/2.0")], "with ListenBrainz as the source, Last.fm is never called")
+    check(len([h for h in hits if h.startswith("/lb/")]) >= 3, "listens were read in several pages (50 at a time)")
+    check(all(lib1["plays"][i][0] <= lib1["plays"][i + 1][0] for i in range(len(lib1["plays"]) - 1)), "plays stay in time order")
+    gen = {a.lower(): [x.lower() for x in v] for a, v in lib1["genres"].items()}
+    check(gen.get("brand new band") == ["shoegaze", "dream pop"], "genre from MusicBrainz by id (junk tag dropped): %s" % gen.get("brand new band"))
+    check(gen.get("second fresh act") == ["synth-pop"], "genre from MusicBrainz by name search: %s" % gen.get("second fresh act"))
+    bnb = [t for t in lib1["tracks"] if t["a"] == "Brand New Band"]
+    check(bnb and all(t["d"] and t["ds"] == "listenbrainz" for t in bnb), "song length taken from the ListenBrainz listen")
+    check(lib1["artist_mbid"].get("Brand New Band", "").endswith("0001"), "artist MusicBrainz id remembered")
+    before = store(lbd).read_bytes()
+    lr2 = run_fetch(lb_env, lbd)
+    check(lr2.returncode == 0 and store(lbd).read_bytes() == before, "second ListenBrainz run adds nothing and changes nothing")
+    s = site(lbd)
+    check(s["sources"]["lastfm"] == len(lib1["plays"]), "page file counts ListenBrainz plays with the scrobbled plays")
+    nu = run_fetch(dict(lb_env, LISTENBRAINZ_USER="nobody"), lbd)
+    check(nu.returncode == 1 and "does not know a user called 'nobody'" in site(lbd)["status"]["message"], "unknown ListenBrainz user: clear message")
+    down = run_fetch(dict(lb_env, LISTENBRAINZ_URL="http://127.0.0.1:9/lb"), lbd)
+    check(down.returncode == 1 and "Could not reach ListenBrainz" in site(lbd)["status"]["message"]
+          and store(lbd).read_bytes() == before, "ListenBrainz down: saved history kept, page explains")
 
     shutil.rmtree(work, ignore_errors=True)
     print("\n%d failure(s)" % len(FAILS))

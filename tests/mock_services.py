@@ -1,4 +1,4 @@
-"""Fake Last.fm, Deezer, iTunes and MusicBrainz for offline testing of fetch.py.
+"""Fake Last.fm, ListenBrainz, Deezer, iTunes and MusicBrainz for offline testing of fetch.py.
 
 Run directly to leave a server up (python tests/mock_services.py 8765) or import
 start() from the test runner.
@@ -110,6 +110,41 @@ class State:
         self.cur_drop = set()
         self.deleted_uts = None
         self.late_uts = None
+        self.pro_lock = False     # Last.fm answers every read with error 33 (Pro required)
+        self.lb_new = []          # listens only ListenBrainz has (plays after Last.fm locked)
+        self.lb_users = {"mungusx-lb"}
+        self.mb_artists = {
+            "Brand New Band": {"id": "11111111-aaaa-4bbb-8ccc-000000000001", "search_genres": False,
+                               "genres": [("shoegaze", 9), ("dream pop", 4), ("seen live", 50)]},
+            "Second Fresh Act": {"id": "11111111-aaaa-4bbb-8ccc-000000000002", "search_genres": False,
+                                 "genres": [("synth-pop", 7)]},
+        }
+        self.lb_fail_once = True
+
+    def add_lb_plays(self):
+        """Listens after the saved history: some by known artists, some by two brand-new artists."""
+        rng = random.Random(99)
+        t0 = int(datetime(2026, 12, 1, 9, 0, tzinfo=LA).timestamp())
+        new = []
+        for k in range(60):
+            tr = self.artists[rng.randrange(len(self.artists))]["tracks"][0]
+            new.append((t0 + k * 400, tr, None))
+        for k in range(12):
+            name = "Brand New Band" if k % 2 == 0 else "Second Fresh Act"
+            tr = {"artist": name, "title": "Fresh Song %d" % (k % 3), "album": "Fresh Album", "dur": 200 + k, "avail": "none"}
+            new.append((t0 + 60 * 400 + k * 300 + 7, tr, name if name == "Brand New Band" else None))
+        self.lb_new = new
+
+    def lb_all(self):
+        """What ListenBrainz holds: the last five days of the Last.fm history (Pano sent both), some a
+        couple of seconds off, plus the listens only it has."""
+        cut = self.plays[-1][0] - 5 * 86400
+        out = []
+        for i, (uts, tr) in enumerate([p for p in self.plays if p[0] > cut]):
+            out.append((uts + (2 if i % 2 else 0), tr, None))
+        out.extend(self.lb_new)
+        out.sort(key=lambda x: -x[0])
+        return out
 
     def advance(self):
         """Phase 2: two more days of plays, one deleted play and one late scrobble inside the lookback window."""
@@ -164,6 +199,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({"drops": len(S.drops)})
         if u.path == "/admin/state":
             return self.send({"plays": len(S.plays), "deleted": S.deleted_uts, "late": S.late_uts})
+        if u.path == "/admin/lock33":
+            S.pro_lock = True
+            return self.send({"pro_lock": True})
+        if u.path == "/admin/lb_setup":
+            S.add_lb_plays()
+            return self.send({"lb_new": len(S.lb_new), "lb_total": len(S.lb_all())})
+        if u.path.startswith("/lb/user/"):
+            return self.listenbrainz(u.path, q)
+        if u.path.startswith("/mbartist"):
+            return self.mb_artist(u.path, q)
         if u.path.startswith("/2.0"):
             return self.lastfm(q)
         if u.path == "/deezer":
@@ -179,6 +224,9 @@ class Handler(BaseHTTPRequestHandler):
         if q.get("api_key") != API_KEY:
             return self.send({"error": 10, "message": "Invalid API key"}, 403)
         m = q.get("method")
+        if S.pro_lock and m in ("user.getrecenttracks", "track.getInfo", "artist.getTopTags"):
+            return self.send({"error": 33, "message": "Pro Required - The owner of this API key must have an active "
+                                                      "Pro subscription to call this method"}, 403)
         if m == "user.getrecenttracks":
             if q.get("user", "").lower() != "mungusx":
                 return self.send({"error": 6, "message": "User not found"}, 404)
@@ -228,6 +276,51 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send({"toptags": {"tag": tags[0]}})
             return self.send({"toptags": {"tag": tags}})
         self.send({"error": 3, "message": "Invalid method"})
+
+    def listenbrainz(self, path, q):
+        S = STATE
+        if "User-Agent" in self.headers and "(" not in self.headers["User-Agent"]:
+            return self.send({"code": 403, "error": "bad User-Agent"}, 403)
+        name = path.split("/")[3]
+        if name not in S.lb_users:
+            return self.send({"code": 404, "error": "Cannot find user: %s" % name}, 404)
+        if S.lb_fail_once:
+            S.lb_fail_once = False
+            return self.send({"code": 429, "error": "rate limit"}, 429)
+        count = min(int(q.get("count", 25)), 1000)
+        rows = S.lb_all()
+        if "max_ts" in q:
+            rows = [r for r in rows if r[0] < int(q["max_ts"])]
+        if "min_ts" in q:
+            rows = [r for r in rows if r[0] > int(q["min_ts"])]
+        listens = []
+        for uts, tr, mbid_name in rows[:count]:
+            tm = {"artist_name": tr["artist"], "track_name": tr["title"], "release_name": tr["album"],
+                  "additional_info": {"submission_client": "Pano Scrobbler"}}
+            if mbid_name:
+                tm["additional_info"]["duration_ms"] = tr["dur"] * 1000
+                tm["mbid_mapping"] = {"artist_mbids": [S.mb_artists[mbid_name]["id"]],
+                                      "artists": [{"artist_credit_name": mbid_name, "join_phrase": ""}]}
+            listens.append({"listened_at": uts, "inserted_at": uts + 5, "user_name": name,
+                            "recording_msid": "x", "track_metadata": tm})
+        return self.send({"payload": {"count": len(listens), "user_id": name, "listens": listens}})
+
+    def mb_artist(self, path, q):
+        S = STATE
+        if path == "/mbartist":
+            raw = q.get("query", "")
+            out = []
+            for name, a in S.mb_artists.items():
+                if name.lower() in raw.lower():
+                    out.append({"id": a["id"], "name": name, "score": 100})
+            return self.send({"artists": out})
+        mbid = path.rsplit("/", 1)[1]
+        for name, a in S.mb_artists.items():
+            if a["id"] == mbid:
+                return self.send({"id": mbid, "name": name,
+                                  "genres": [{"name": g, "count": c} for g, c in a["genres"] if g != "seen live"],
+                                  "tags": [{"name": g, "count": c} for g, c in a["genres"]]})
+        return self.send({"error": "Not Found"}, 404)
 
     def deezer(self, q):
         S = STATE

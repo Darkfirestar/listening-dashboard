@@ -44,7 +44,7 @@
   /* Rows for the "over time" part of a report: months, or days for a single month. */
   function breakdown(ctx) {
     const { data, view, state, E } = ctx;
-    if (state.grain === 'month') {
+    if (state.grain === 'month' || state.grain === 'week') {
       const d = view.daily, rows = [];
       for (let k = 0; k < d.length; k++) rows.push({ label: E.dayLabel(d.start + k).replace(/, \d{4}$/, ''), short: String(E.dayParts(d.start + k).d), v: d.v[k], n: d.n[k] });
       return { title: 'Day by day', rows };
@@ -125,7 +125,7 @@
       h('div', { class: 'pr-block' }, h('h3', null, 'Statistics'), table(['', ''], facts, 'pr-facts')),
       h('footer', { class: 'pr-foot' },
         'Made ' + made + '. Time is ' + (state.mode === 'full' ? 'counted as the full length of each song' : 'the estimated time heard (exact for Spotify plays)') +
-        '. Plays come from Last.fm' + (data.nSpotify ? ' and Spotify' : '') + '. Dates and hours use the time zone of the device that made this report.'));
+        '. Plays come from Last.fm and ListenBrainz' + (data.nSpotify ? ' and Spotify' : '') + '. Dates and hours use the time zone of the device that made this report.'));
     document.body.appendChild(doc);
     const original = window.__ldTitle || (window.__ldTitle = document.title);
     document.title = 'Listening report ' + label; // the print window offers this as the PDF's file name
@@ -240,12 +240,12 @@
     const two = (n) => (n < 10 ? '0' : '') + n;
     const lines = ['Date,Time,Weekday,Artist,Song,Album,Seconds heard,Song length (seconds),Source,How time was counted'];
     for (let i = a.lo; i < a.hi; i++) {
-      const t = data.tr[i], d = new Date(data.ts[i] * 1000), sp = data.heard && data.heard[i] > 0;
+      const t = data.trRaw[i], d = new Date(data.ts[i] * 1000), sp = data.heard && data.heard[i] > 0;
       const len = data.tDur[t];
       lines.push([
         d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()), two(d.getHours()) + ':' + two(d.getMinutes()),
         E.WEEKDAYS[(d.getDay() + 6) % 7], data.artists[data.tA[t]], data.tTitle[t], data.albums[data.tAl[t]],
-        Math.round(data.est[i]), len || '', sp ? 'Spotify' : 'Last.fm',
+        Math.round(data.est[i]), len || '', sp ? 'Spotify' : 'Scrobble',
         sp ? 'Exact, from Spotify' : (len ? 'Estimate' : 'No song length known'),
       ].map(cell).join(','));
     }

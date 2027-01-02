@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=3">
   <script>
     // Runs before anything is drawn: apply the saved look (no flash of the wrong colors)
     // and start downloading the data while the rest of the page loads.
@@ -33,8 +33,11 @@
   <div id="app" aria-live="polite"><p class="state">Loading your listening history&hellip;</p></div>
   <div id="tip" role="tooltip" hidden></div>
   <noscript><p class="state">This page needs JavaScript to draw your charts.</p></noscript>
-  <script src="stats.js"></script>
-  <script src="engine.js"></script>
-  <script src="app.js"></script>
+  <!-- v= changes when these files change, so a phone never mixes old and new ones -->
+  <script src="stats.js?v=3"></script>
+  <script src="engine.js?v=3"></script>
+  <script src="insights.js?v=3"></script>
+  <script src="pages.js?v=3"></script>
+  <script src="app.js?v=3"></script>
 </body>
 </html>

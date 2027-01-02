@@ -4,6 +4,31 @@ A personal "Spotify Wrapped" for everything you play, built on the scrobbles tha
 Pano Scrobbler already sends to Last.fm (account: Mungusx), plus your older Spotify history
 if you add it. You can save any period as a PDF report, an image card or a spreadsheet.
 
+## Last.fm now needs Pro (read this first)
+
+From 1 December 2026 Last.fm only answers API **reads** when the account that owns the API key has
+an active Last.fm Pro subscription. Pano can still **send** scrobbles to Last.fm for free, but this
+dashboard can no longer read them back without Pro. The fix is ListenBrainz, which is free:
+
+1. Make a free account at https://listenbrainz.org and note your username.
+2. On the ListenBrainz website open your profile menu, then **Settings**, and copy your **user token**.
+3. In Pano Scrobbler open **Settings**, then **Accounts**, add **ListenBrainz** and paste the token.
+   Keep Last.fm switched on too if you like; Pano sends to both.
+4. In your repository open `.github/workflows/update.yml` and set `LISTENBRAINZ_USER` to your
+   ListenBrainz username (the file ships with a placeholder `YOUR-LISTENBRAINZ-NAME`).
+5. Press **Run workflow** on the Actions tab.
+
+What this means for your data:
+
+- Everything saved from Last.fm before December stays in `data/library.json`. Nothing is removed.
+- ListenBrainz only holds plays from the moment Pano started sending to it. Plays between 1 December
+  and then exist only on Last.fm and are not recovered, unless you subscribe to Pro for a month
+  (remove `LISTENBRAINZ_USER`, keep the key secret, run the workflow with "Re-read the whole
+  Last.fm history", then switch back).
+- Song lengths come from the ListenBrainz play when Pano sends one, then Deezer, iTunes and
+  MusicBrainz. Genres for artists seen from now on come from MusicBrainz.
+- When `LISTENBRAINZ_USER` is set, the `LASTFM_API_KEY` secret is no longer used.
+
 ## How it works
 
 1. Pano Scrobbler records each song you play in Samsung Music and sends it to Last.fm.
@@ -79,14 +104,39 @@ sample data, so you can preview the design.
 
 ## What the dashboard shows
 
-- Total time listened to the second, for all time, any year, quarter or month.
-- Month by month, quarter by quarter and year by year tables and bar charts. Tap a bar to open that period.
-- Day-by-day chart with a 7-day average (30-day once a period is longer than six months).
-- A 24-hour clock and an hour-by-weekday heat map showing when you listen.
-- Top songs, artists, albums and genres, by time or by plays.
-- Statistics: average, median and spread of daily listening, trend with a significance test,
-  weekday versus weekend test, how concentrated your taste is, sessions and streaks.
-- An "About this data" section showing how many songs have no known length.
+Four pages, opened with the links under the title. Overview, Statistics and Study follow the
+period you pick (all time, year, quarter, month or week; weeks start on Monday).
+
+**Overview**
+- Total time listened to the second, and your top artist, song, album and genre.
+- Bar charts and tables by week, month, quarter and year. Tap a bar to open that period.
+- **Compare**: the chosen period against the one before, or any other you pick. If one of them
+  is still running, both are cut to the same number of days so the comparison is fair.
+- Day-by-day chart, a 24-hour clock and an hour-by-weekday heat map.
+- Top songs, artists, albums and genres, by time or by plays. Tap a song or artist for its own
+  page: first and latest play, rank, heaviest day, longest run of days and a month-by-month chart.
+
+**Discover** (always your whole history)
+- On this day: one, three and six months ago, then every past year. You can look up any day.
+- Records: biggest day, week and month, most plays of one song in a day, and more.
+- Discovery: new songs and artists each month, and the share that stayed with you (played on 3 or
+  more days within 30 days of the first play). The first 30 days of history are set apart,
+  because old favorites also look new then.
+- Obsessions: songs on repeat in one day, one-week crazes (8 or more plays in 7 days that are at
+  least half of all its plays) and artists played the most days in a row.
+- Time of year: average listening per day in each calendar month and season.
+- Genres over time: the share of your six biggest genres by week, month or quarter.
+
+**Statistics**
+- Every number with a plain explanation. Tap it to see the sum and the test behind it.
+- Charts of how your days are spread, the trend line and the average for each weekday.
+
+**Study**
+- You set study days and hours (they may run past midnight). It compares the music in those
+  hours with the rest. Scrobbles do not say what you were doing, so all music in those hours
+  counts. The hours are saved only on the device you set them on.
+
+The same song on two albums (a single and its album, say) counts as one song.
 
 ## Looks
 
@@ -100,10 +150,10 @@ address.
 
 ## Saving a report
 
-Pick a period at the top (all time, a year, a quarter or a month), then use **Save this period**:
+Pick a period at the top (all time, a year, a quarter, a month or a week), then use **Save this period**:
 
 - **PDF report**: a printable report with the total, month-by-month (or day-by-day for a
-  month) breakdown, top 10 songs, artists, albums and genres, when you listen, and the key
+  month or week) breakdown, top 10 songs, artists, albums and genres, when you listen, and the key
   statistics. Your phone's print window opens; choose **Save as PDF**, then **Download**.
 - **Image card**: a 1080 by 1920 picture in the look you are using, sized for stories and
   sharing. It goes to your downloads.
@@ -171,6 +221,8 @@ Apps, Pano Scrobbler, Battery and choose Unrestricted. Otherwise leave it as it 
 | Red cross on a run in the Actions tab | Open the run, open the step "Pull new scrobbles", and read the last lines. The site was still updated with your saved history. |
 | "Last.fm sent only ... of the ... plays it reports" | Nothing. Last.fm skipped part of your history twice in a row, so the update stopped rather than save or delete the wrong plays. The next run tries again. |
 | "Last.fm says this profile is private" | In Last.fm settings under Privacy, untick "Hide recent listening information". |
+| "Last.fm now only answers API reads..." (error 33) | Follow "Last.fm now needs Pro" near the top: switch to ListenBrainz, or subscribe to Pro. |
+| "ListenBrainz does not know a user called ..." | Fix `LISTENBRAINZ_USER` in `.github/workflows/update.yml`. |
 | "Last.fm rejected the API key" | Check the `LASTFM_API_KEY` secret for typos or extra spaces. |
 | "Get Pages site failed" or "Not Found" in the deploy step | Redo step 3. Source must be GitHub Actions. |
 | Dashboard says "No listening data yet" | Run the workflow (Actions tab, Update listening data, Run workflow), then reload. |
@@ -189,6 +241,7 @@ to save, and carries on at the next run.
 
 Open `.github/workflows/update.yml` and edit it on GitHub with the pencil icon.
 
+- `LISTENBRAINZ_USER`: your ListenBrainz username. When set, new plays come from ListenBrainz and the Last.fm key is not used.
 - `LASTFM_USER`: the Last.fm username.
 - `TZ_NAME`: only used for `summary.json` (today, this week, this month). The dashboard itself
   uses the time zone of the device you view it on.
@@ -209,16 +262,18 @@ fetch.py                    Last.fm, Spotify backlog, lengths and genres; saves 
 data/library.json           your saved Last.fm history (created by the first run; committed, not published)
 data/spotify-history.json   optional Spotify backlog you upload (made by docs/import.html)
 docs/                       the dashboard (index.html, app.js, engine.js, stats.js, style.css)
+docs/insights.js, pages.js  calculations and screens for Discover, Statistics, Study, Compare, artists and songs
 docs/report.js              PDF, image and CSV reports (downloaded only when used)
 docs/import.html, import.js the Spotify import page
 docs/fonts/                 fonts for the three looks (SIL Open Font License, see LICENSE.txt)
 docs/data/listening.json    compact data for the page (written by every run, not committed)
 docs/data/demo.json         sample data, shown at ?demo=1
-tests/run_fetch_test.py     end-to-end test of fetch.py against fake Last.fm, Deezer, iTunes, MusicBrainz,
+tests/run_fetch_test.py     end-to-end test of fetch.py against fake Last.fm, ListenBrainz, Deezer, iTunes, MusicBrainz,
                             including Last.fm down, bad key, missing secret, empty pages, quiet runs,
                             full resync and the Spotify backlog
 tests/stats.test.js         statistics checked against scipy reference values
 tests/engine.test.js        dashboard numbers checked against an independent Python calculation
+tests/insights.test.js      Discover, Study and Compare numbers checked against an independent Python calculation
 tests/browser.test.js       the dashboard, reports and import page in a phone-sized browser (needs Playwright)
 tests/spotify_fixture.py    a fake Spotify download used by the browser tests
 ```
@@ -229,6 +284,7 @@ Run the tests with:
 python3 tests/run_fetch_test.py
 node tests/stats.test.js
 TZ=America/Los_Angeles node tests/engine.test.js
+TZ=America/Los_Angeles node tests/insights.test.js
 node tests/browser.test.js        # after: npm install playwright && npx playwright install chromium
 ```
 

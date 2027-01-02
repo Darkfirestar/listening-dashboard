@@ -153,8 +153,8 @@ const pngSize = (buf) => [buf.readUInt32BE(16), buf.readUInt32BE(20)];
   ok(csvAll.name === 'listening-plays-all-time.csv' && csvText.charCodeAt(0) === 0xfeff, 'CSV saved as ' + csvAll.name + ' with a marker so spreadsheets read accents correctly');
   ok(csvLines[0] === 'Date,Time,Weekday,Artist,Song,Album,Seconds heard,Song length (seconds),Source,How time was counted', 'CSV has a header row');
   ok(csvLines.length - 1 === playsAll, 'CSV has one row per play (' + (csvLines.length - 1) + ')');
-  ok(csvLines.some((l) => l.includes(',Spotify,Exact, from Spotify') || l.includes(',Spotify,"Exact, from Spotify"')) && csvLines.some((l) => l.includes(',Last.fm,')), 'CSV marks Spotify and Last.fm plays');
-  const csvSum = csvLines.slice(1).reduce((s, l) => { const m = l.match(/,(\d+),(\d*),(Spotify|Last\.fm),/); return s + (m ? +m[1] : 0); }, 0);
+  ok(csvLines.some((l) => l.includes(',Spotify,Exact, from Spotify') || l.includes(',Spotify,"Exact, from Spotify"')) && csvLines.some((l) => l.includes(',Scrobble,')), 'CSV marks Spotify plays and scrobbles');
+  const csvSum = csvLines.slice(1).reduce((s, l) => { const m = l.match(/,(\d+),(\d*),(Spotify|Scrobble),/); return s + (m ? +m[1] : 0); }, 0);
   const heroSecs = ((m) => +m[1] * 3600 + +m[2] * 60 + +m[3])(allHero.match(/(\d+)h (\d+)m (\d+)s/));
   ok(Math.abs(csvSum - heroSecs) <= playsAll * 0.5 + 1, 'CSV seconds add up to the total on screen (' + csvSum + ' vs ' + heroSecs + ')');
 
@@ -223,6 +223,81 @@ const pngSize = (buf) => [buf.readUInt32BE(16), buf.readUInt32BE(20)];
   ok(await p2.evaluate(() => window.__early) === 'swiss', 'the saved look is in place before the page draws (no flash)');
   await p2.close();
   await fid(page, 'look-hifi');
+  await ctx.close();
+
+  // ---------------------------------------------------------------- Discover, Statistics, Study, artist and song pages
+  ctx = await browser.newContext(phone);
+  page = await open(ctx); await page.waitForSelector('.hero-num');
+  const text = (q) => page.textContent(q);
+  ok(!(await page.$('#stats')) && !!(await page.$('#compare')), 'the overview has Compare, and the statistics moved to their own page');
+  await fid(page, 'g-week');
+  ok(/Time listened in Oct 26 \u2013 Nov 1, 2026/.test(await what()), 'week view opens on the newest week');
+  await page.selectOption('select.period', '2026-10-12'); await fid(page, 'tab-genres');
+  ok((await page.$$('.toplist li')).length > 0, 'top genres of one week');
+  ok(/Oct 12 \u2013 18, 2026 against/.test(await text('#compare')), 'Compare follows the chosen week');
+  await page.selectOption('#cmp', '2026-09-14');
+  ok(await page.$eval('#cmp', (e) => e.value) === '2026-09-14' && /Sep 14/.test(await text('#compare table')), 'compare with any other week');
+  const weekCsv = await download(page, 'save-csv');
+  ok(weekCsv.name === 'listening-plays-week-2026-10-12.csv', 'a week can be saved too: ' + weekCsv.name);
+
+  await fid(page, 'page-stats'); await page.waitForSelector('#stats');
+  ok((await text('.page-intro')).includes('Oct 12'), 'the Statistics page keeps the chosen period');
+  await fid(page, 'g-all');
+  ok((await page.$$('.xfact')).length >= 20 && (await page.$$('.xfact[open]')).length === 0, 'every statistic starts closed (' + (await page.$$('.xfact')).length + ')');
+  await page.click('.xfact summary');
+  ok(await page.isVisible('.xfact .how') && /\u00f7 191 = /.test(await text('.xfact .how')), 'tapping one shows the sum with your own numbers');
+  await fid(page, 'open-all');
+  ok((await page.$$('.xfact:not([open])')).length === 0, 'Show all the working opens all of them');
+  ok((await page.$$('#stats svg .col')).length > 4 && !!(await page.$('#patterns .day-dots')) && (await page.$$('#patterns svg .col')).length === 7, 'the three statistics charts are drawn');
+
+  await fid(page, 'page-discover'); await page.waitForSelector('#mix');
+  for (const id of ['onday', 'records', 'discovery', 'obsess', 'seasons', 'mix']) ok(!!(await page.$('#' + id + ' h2')), 'Discover has: ' + (await text('#' + id + ' h2')));
+  ok(!(await page.$('.filters')), 'Discover covers the whole history, so the period buttons are hidden');
+  await page.fill('#look-day', '2026-10-08');
+  ok(/Thu Oct 8, 2026/.test(await text('#onday')), 'look up any day');
+  await fid(page, 'mix-week');
+  ok((await page.$$('#mix .strip')).length === 6 && (await page.$$('#mix .strip:first-child .col')).length === 28, 'genre strips by week');
+
+  await page.evaluate(() => window.scrollTo(0, 900)); await sleep(60);
+  const at = await page.evaluate(() => window.scrollY);
+  await page.$eval('#records a[href^="#/song/"]', (x) => x.click()); await page.waitForSelector('.big-name');
+  ok(await page.evaluate(() => window.scrollY) === 0 && /Song by/.test(await text('.hero .what')), 'tapping a song opens its page at the top');
+  await page.click('.hero .what a'); await page.waitForFunction(() => document.querySelector('.hero .what').textContent === 'Artist');
+  ok((await page.$$('#dsongs .line')).length > 3 && !!(await page.$('#timeline .col')), 'the artist page has a timeline and songs');
+  await fid(page, 'back'); await sleep(80); await fid(page, 'back'); await page.waitForSelector('#mix');
+  ok(Math.abs(await page.evaluate(() => window.scrollY) - at) < 3, 'Back returns to the same place on the page');
+
+  await fid(page, 'page-study'); await page.waitForSelector('#studied');
+  const before = await text('#studied .hero-num');
+  ok(/starting guess/.test(await text('#rule')), 'Study says the first hours are only a guess');
+  await fid(page, 'sd-6'); await page.selectOption('#st-from', '20'); await page.selectOption('#st-to', '2');
+  ok(before !== (await text('#studied .hero-num')) && /past midnight/.test(await text('#rule')), 'changing days and hours changes the numbers, also past midnight');
+  const mine = await text('#studied .hero-num');
+  await page.reload(); await page.waitForSelector('#studied');
+  ok((await text('#studied .hero-num')) === mine && /Saved on this device/.test(await text('#rule')), 'study hours are remembered');
+  for (let i = 0; i < 7; i++) if (await page.$eval('[data-fid="sd-' + i + '"]', (b) => b.getAttribute('aria-pressed') === 'true')) await fid(page, 'sd-' + i);
+  ok(/Pick at least one day/.test(await text('main')), 'no study days: a clear message');
+
+  for (const bad of ['#/artist/Nobody', '#/song/%E0%A4%A', '#/nonsense']) { await page.evaluate((x) => { location.hash = x; }, bad); await sleep(60); }
+  ok(!!(await page.$('#hero')), 'an unknown address falls back to the overview');
+  await page.evaluate(() => { location.hash = '#/artist/Nobody'; }); await sleep(60);
+  ok(/not in your history/.test(await text('main')), 'an unknown artist gets a clear message');
+  await ctx.close();
+
+  // every page in every look on a narrow phone
+  ctx = await browser.newContext(Object.assign({}, phone, { viewport: { width: 360, height: 780 } }));
+  page = await open(ctx); await page.waitForSelector('.hero-num');
+  const wide = [];
+  const who = await page.$eval('.glance a', (x) => x.getAttribute('href'));
+  for (const l of ['hifi', 'wrapped', 'swiss']) {
+    await fid(page, 'look-' + l);
+    for (const u of ['#/', '#/discover', '#/stats', '#/study', who]) {
+      await page.evaluate((x) => { location.hash = x; }, u); await sleep(90);
+      const over = await page.evaluate(() => [...document.querySelectorAll('header *, .filters *, main *')].some((e) => !e.closest('.scroll') && !e.closest('svg') && e.getBoundingClientRect().right > document.documentElement.clientWidth + 1) || document.documentElement.scrollWidth > document.documentElement.clientWidth);
+      if (over) wide.push(l + ' ' + u);
+    }
+  }
+  ok(wide.length === 0, 'every page fits a 360-pixel phone in all three looks' + (wide.length ? ': ' + wide.join(', ') : ''));
   await ctx.close();
 
   // ---------------------------------------------------------------- problems shown on the page

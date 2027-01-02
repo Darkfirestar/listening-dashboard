@@ -15,7 +15,7 @@
   const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const DAY_MS = 86400000;
   const SESSION_GAP = 30 * 60; // seconds of silence that ends a listening session
-  const CACHE_MAX = 32;
+  const CACHE_MAX = 64;
   const pad = (n) => (n < 10 ? '0' + n : '' + n);
 
   // ---------------------------------------------------------------- calendar helpers
@@ -24,6 +24,9 @@
   function weekdayOf(dn) { return ((dn % 7) + 10) % 7; } // day 0 (1 Jan 1970) was a Thursday; Monday = 0
   function dayLabel(dn) { const p = dayParts(dn); return WEEKDAYS[p.wd] + ' ' + MONTHS[p.m] + ' ' + p.d + ', ' + p.y; }
   function localDay(ms) { const d = new Date(ms); return dayNumber(d.getFullYear(), d.getMonth(), d.getDate()); }
+
+  function isoDay(dn) { const p = dayParts(dn); return p.y + '-' + pad(p.m + 1) + '-' + pad(p.d); }
+  function dayOfIso(s) { const [y, m, d] = s.split('-').map(Number); return dayNumber(y, m - 1, d); }
 
   // first index whose value is >= x, in a sorted typed array
   function lowerBound(arr, x, lo, hi) {
@@ -37,15 +40,24 @@
     if (!raw || (raw.v !== 1 && raw.v !== 2) || !raw.plays || !raw.tracks) throw new Error('This data file is in a format the page does not know.');
     const P = raw.plays, T = raw.tracks, H = P.h || null; // H: seconds actually played (Spotify), 0 = estimate
     const n = P.dt.length, nT = T.t.length;
-    const ts = new Float64Array(n), tr = new Int32Array(n), day = new Int32Array(n);
+    const ts = new Float64Array(n), tr = new Int32Array(n), trRaw = new Int32Array(n), day = new Int32Array(n);
     const hour = new Uint8Array(n), wd = new Uint8Array(n), full = new Float64Array(n), est = new Float64Array(n);
     const tA = Int32Array.from(T.a), tAl = Int32Array.from(T.al), tDur = Int32Array.from(T.d);
+
+    // The same song can arrive under two album names (a single and its album, or two services that
+    // spell the album differently). It counts as one song; albums are still read per play.
+    const songOf = new Int32Array(nT), firstId = new Map();
+    for (let i = 0; i < nT; i++) {
+      const k = tA[i] + '|' + T.t[i].toLowerCase();
+      if (!firstId.has(k)) firstId.set(k, i);
+      songOf[i] = firstId.get(k);
+    }
 
     // local calendar: ask the Date object only when a play falls in a new clock hour
     let t = P.t0, hourStart = Infinity, hourEnd = -Infinity, cDay = 0, cHour = 0, cWd = 0;
     for (let i = 0; i < n; i++) {
       t += P.dt[i];
-      ts[i] = t; tr[i] = P.tr[i];
+      ts[i] = t; trRaw[i] = P.tr[i]; tr[i] = songOf[P.tr[i]];
       if (t < hourStart || t >= hourEnd) {
         const d = new Date(t * 1000);
         cDay = dayNumber(d.getFullYear(), d.getMonth(), d.getDate());
@@ -54,7 +66,7 @@
         hourEnd = hourStart + 3600;
       }
       day[i] = cDay; hour[i] = cHour; wd[i] = cWd;
-      full[i] = tDur[tr[i]] || (H ? H[i] : 0);
+      full[i] = tDur[trRaw[i]] || (H ? H[i] : 0);
     }
     // seconds heard: what Spotify reports, else the track length, or the gap to the next play when shorter
     let nSpotify = 0;
@@ -83,8 +95,8 @@
     const fallbackLen = known ? (known % 2 ? kl[(known - 1) / 2] : (kl[known / 2 - 1] + kl[known / 2]) / 2) : 200;
 
     return {
-      n, ts, tr, day, hour, wd, full, est, v: est, mode: 'est',
-      nT, tA, tAl, tDur, tTitle: T.t,
+      n, ts, tr, trRaw, day, hour, wd, full, est, v: est, mode: 'est',
+      nT, nSongs: firstId.size, songOf, tA, tAl, tDur, tTitle: T.t,
       artists: raw.artists, nA, albums: raw.albums, nAl: raw.albums.length, albumArtist: Int32Array.from(raw.albumArtist || []),
       genreNames: raw.genreNames || [], genres: (raw.genres || []).map((g) => Int32Array.from(g)),
       artistFirstDay, firstDay: n ? day[0] : 0, lastPlayDay, asOfDay, fallbackLen, unknownPlays: n - known,
@@ -112,6 +124,7 @@
   // ---------------------------------------------------------------- periods
   function keyOfDay(dn, grain) {
     if (grain === 'all') return 'all';
+    if (grain === 'week') return isoDay(dn - weekdayOf(dn)); // a week is named by its Monday
     const p = dayParts(dn);
     if (grain === 'year') return String(p.y);
     if (grain === 'quarter') return p.y + '-Q' + (Math.floor(p.m / 3) + 1);
@@ -121,11 +134,16 @@
     if (grain === 'year') return key;
     if (grain === 'quarter') { const [y, q] = key.split('-'); return q + ' ' + y; }
     if (grain === 'month') { const [y, m] = key.split('-'); return MONTHS[+m - 1] + ' ' + y; }
+    if (grain === 'week') {
+      const a = dayParts(dayOfIso(key)), b = dayParts(dayOfIso(key) + 6);
+      return MONTHS[a.m] + ' ' + a.d + (a.y !== b.y ? ', ' + a.y : '') + ' \u2013 ' + (a.m !== b.m ? MONTHS[b.m] + ' ' : '') + b.d + ', ' + b.y;
+    }
     return 'All time';
   }
   function shortLabel(key, grain) {
     if (grain === 'month') { const [y, m] = key.split('-'); return MONTHS[+m - 1] + (m === '01' ? " '" + y.slice(2) : ''); }
     if (grain === 'quarter') { const [y, q] = key.split('-'); return q + " '" + y.slice(2); }
+    if (grain === 'week') { const p = dayParts(dayOfIso(key)); return MONTHS[p.m] + ' ' + p.d; }
     return key;
   }
   // first and last day number (inclusive) a period covers
@@ -133,10 +151,12 @@
     if (grain === 'year') { const y = +key; return [dayNumber(y, 0, 1), dayNumber(y + 1, 0, 1) - 1]; }
     if (grain === 'quarter') { const [y, q] = key.split('-Q').map(Number); return [dayNumber(y, (q - 1) * 3, 1), dayNumber(y, q * 3, 1) - 1]; }
     if (grain === 'month') { const [y, m] = key.split('-').map(Number); return [dayNumber(y, m - 1, 1), dayNumber(y, m, 1) - 1]; }
+    if (grain === 'week') { const d = dayOfIso(key); return [d, d + 6]; }
     return [-Infinity, Infinity];
   }
   function nextKey(key, grain) {
     if (grain === 'year') return String(+key + 1);
+    if (grain === 'week') return isoDay(dayOfIso(key) + 7);
     if (grain === 'quarter') { let [y, q] = key.split('-Q').map(Number); q++; if (q > 4) { q = 1; y++; } return y + '-Q' + q; }
     let [y, m] = key.split('-').map(Number); m++; if (m > 12) { m = 1; y++; } return y + '-' + pad(m);
   }
@@ -144,7 +164,7 @@
     if (!data.n || grain === 'all') return grain === 'all' ? ['all'] : [];
     return cached(data, 'keys|' + grain, () => {
       const first = keyOfDay(data.firstDay, grain), last = keyOfDay(data.asOfDay, grain), keys = [];
-      for (let k = first; ; k = nextKey(k, grain)) { keys.push(k); if (k === last || keys.length > 600) break; }
+      for (let k = first; ; k = nextKey(k, grain)) { keys.push(k); if (k === last || keys.length > 2000) break; }
       return keys;
     });
   }
@@ -157,12 +177,12 @@
 
   // ---------------------------------------------------------------- one pass over a run of plays
   function tally(data, lo, hi, wantDetail) {
-    const { tr, tA, tAl, v, scratch } = data;
+    const { tr, trRaw, tA, tAl, v, scratch } = data;
     const { tN, tV, aN, aV, lN, lV } = scratch;
     const tk = [], ak = [], lk = [];
     let total = 0;
     for (let i = lo; i < hi; i++) {
-      const t = tr[i], a = tA[t], al = tAl[t], x = v[i];
+      const t = tr[i], a = tA[t], al = tAl[trRaw[i]], x = v[i];
       total += x;
       if (tN[t]++ === 0) tk.push(t); tV[t] += x;
       if (aN[a]++ === 0) ak.push(a); aV[a] += x;
@@ -213,11 +233,16 @@
     return cached(data, 'an|' + grain + '|' + key, () => compute(data, grain, key));
   }
 
-  function compute(data, grain, key) {
-    const [lo, hi] = range(data, grain, key);
+  /* The same statistics for any run of calendar days, b0 to b1 inclusive. */
+  function analyzeDays(data, b0, b1) {
+    return cached(data, 'an|days|' + b0 + '|' + b1, () => compute(data, 'days', b0 + ':' + b1, [b0, b1]));
+  }
+
+  function compute(data, grain, key, bounds) {
+    const [lo, hi] = bounds ? [lowerBound(data.day, bounds[0]), lowerBound(data.day, bounds[1] + 1)] : range(data, grain, key);
     const { v, day, hour, wd, ts, full } = data;
     const lastDay = data.asOfDay;
-    const [b0, b1] = boundsOf(key, grain);
+    const [b0, b1] = bounds || boundsOf(key, grain);
     const t = tally(data, lo, hi, true);
     const total = t.total;
 
@@ -262,7 +287,7 @@
     if (len >= 14) {
       const xs = new Array(len); for (let k = 0; k < len; k++) xs[k] = k;
       const lr = S.linreg(xs, dArr);
-      if (lr) trend = { perWeek: lr.slope * 7, r2: lr.r2, p: lr.p, n: lr.n };
+      if (lr) trend = { perWeek: lr.slope * 7, slope: lr.slope, intercept: lr.intercept, r2: lr.r2, p: lr.p, n: lr.n };
     }
     let weekend = null;
     const wk = [], we = [];
@@ -385,7 +410,7 @@
 
   const api = {
     MONTHS, WEEKDAYS, DAYPARTS, SESSION_GAP, prepare, setMode, labelOf, shortLabel, boundsOf, periodKeys, range,
-    periodRows, analyze, missingLengths, dayParts, dayLabel, dayNumber, weekdayOf, lowerBound,
+    periodRows, analyze, analyzeDays, cached, localDay, isoDay, dayOfIso, keyOfDay, missingLengths, dayParts, dayLabel, dayNumber, weekdayOf, lowerBound,
     fmtHMS, fmtHM, fmtHour, fmtP,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
